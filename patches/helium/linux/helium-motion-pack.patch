@@ -1,0 +1,577 @@
+diff --git a/chrome/browser/ui/views/tabs/new_tab_button.cc b/chrome/browser/ui/views/tabs/new_tab_button.cc
+index 23f3935..1109edc 100644
+--- a/chrome/browser/ui/views/tabs/new_tab_button.cc
++++ b/chrome/browser/ui/views/tabs/new_tab_button.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/ui/views/helium/native_frame_materials.h"
+ #include "chrome/browser/ui/views/tabs/shared/new_tab_button_menu_model.h"
+ #include "chrome/browser/ui/views/tabs/tab_strip.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/controls/menu/menu_runner.h"
+ #include "ui/views/view_class_properties.h"
+ 
+@@ -30,6 +31,7 @@ NewTabButton::NewTabButton(PressedCallback callback,
+   set_context_menu_controller(this);
+   SetProperty(views::kElementIdentifierKey, kNewTabButtonElementId);
+   set_paint_transparent_for_glass(true);
++  views::helium_motion::EnableButton(this, image_container_view());
+ }
+ 
+ NewTabButton::~NewTabButton() = default;
+diff --git a/chrome/browser/ui/views/tabs/shared/new_tab_button.cc b/chrome/browser/ui/views/tabs/shared/new_tab_button.cc
+index 8037372..9b60aa8 100644
+--- a/chrome/browser/ui/views/tabs/shared/new_tab_button.cc
++++ b/chrome/browser/ui/views/tabs/shared/new_tab_button.cc
+@@ -19,6 +19,7 @@
+ #include "ui/compositor/layer.h"
+ #include "ui/events/event.h"
+ #include "ui/views/actions/action_view_controller.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/animation/ink_drop_state.h"
+ #include "ui/views/controls/menu/menu_runner.h"
+@@ -56,6 +57,7 @@ NewTabButton::NewTabButton(BrowserWindowInterface* browser,
+   // Paint to a layer so that the ink drop is rendered correctly.
+   SetPaintToLayer();
+   layer()->SetFillsBoundsOpaquely(false);
++  views::helium_motion::EnableButton(this, image_container_view());
+ 
+   CHECK(browser_);
+   CHECK(BrowserActions::From(browser_));
+diff --git a/chrome/browser/ui/views/tabs/tab.cc b/chrome/browser/ui/views/tabs/tab.cc
+index 7df87b1..50263df 100644
+--- a/chrome/browser/ui/views/tabs/tab.cc
++++ b/chrome/browser/ui/views/tabs/tab.cc
+@@ -79,7 +79,9 @@
+ #include "ui/gfx/geometry/rect_conversions.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/gfx/paint_vector_icon.h"
++#include "ui/gfx/scoped_canvas.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/border.h"
+ #include "ui/views/bubble/bubble_border.h"
+ #include "ui/views/controls/focus_ring.h"
+@@ -929,6 +931,16 @@ void Tab::PaintChildren(const views::PaintInfo& info) {
+ }
+ 
+ void Tab::OnPaint(gfx::Canvas* canvas) {
++  const float press = views::helium_motion::GetTabActivation(this);
++  if (press <= 0.f) {
++    tab_style_views()->PaintTab(canvas);
++    return;
++  }
++  gfx::ScopedCanvas scoped_canvas(canvas);
++  const auto center = GetLocalBounds().CenterPoint().OffsetFromOrigin();
++  canvas->Translate(center);
++  canvas->Scale(1.f - 0.01f * press, 1.f - 0.025f * press);
++  canvas->Translate(-center);
+   tab_style_views()->PaintTab(canvas);
+ }
+ 
+@@ -1081,6 +1093,8 @@ views::BubbleBorder::Arrow Tab::GetAnchorPosition() const {
+ }
+ 
+ void Tab::ActiveStateChanged() {
++  views::helium_motion::UpdateTabActivation(
++      this, IsActive() && !dragging() && !closing());
+   UpdateTabIconAttention();
+   UpdateForegroundColors();
+   icon_->SetActiveState(IsActive());
+diff --git a/chrome/browser/ui/views/tabs/tab/glow_hover_controller.cc b/chrome/browser/ui/views/tabs/tab/glow_hover_controller.cc
+index f92a053..0e321e3 100644
+--- a/chrome/browser/ui/views/tabs/tab/glow_hover_controller.cc
++++ b/chrome/browser/ui/views/tabs/tab/glow_hover_controller.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/numerics/safe_conversions.h"
+ #include "base/time/time.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/view.h"
+ 
+ // Amount to scale the opacity. The spec is in terms of a Sketch radial gradient
+@@ -37,11 +38,19 @@ void GlowHoverController::SetSubtleOpacityScale(double opacity_scale) {
+ }
+ 
+ void GlowHoverController::Show(TabStyle::ShowHoverStyle style) {
++  const auto motion = views::helium_motion::GetLevel();
+   switch (style) {
+     case TabStyle::ShowHoverStyle::kSubtle:
+       opacity_scale_ = subtle_opacity_scale_;
+-      animation_.SetSlideDuration(animation_duration_);
+-      animation_.SetTweenType(gfx::Tween::EASE_OUT);
++      animation_.SetSlideDuration(
++          motion == views::helium_motion::Level::kOff
++              ? animation_duration_
++              : base::Milliseconds(
++                    motion == views::helium_motion::Level::kExpressive ? 135
++                                                                       : 105));
++      animation_.SetTweenType(motion == views::helium_motion::Level::kOff
++                                  ? gfx::Tween::EASE_OUT
++                                  : gfx::Tween::LINEAR_OUT_SLOW_IN);
+       animation_.Show();
+       break;
+     case TabStyle::ShowHoverStyle::kPronounced:
+@@ -56,7 +65,10 @@ void GlowHoverController::Show(TabStyle::ShowHoverStyle style) {
+ void GlowHoverController::Hide(TabStyle::HideHoverStyle style) {
+   switch (style) {
+     case TabStyle::HideHoverStyle::kGradual:
+-      animation_.SetTweenType(gfx::Tween::EASE_IN);
++      animation_.SetTweenType(views::helium_motion::GetLevel() ==
++                                      views::helium_motion::Level::kOff
++                                  ? gfx::Tween::EASE_IN
++                                  : gfx::Tween::FAST_OUT_SLOW_IN);
+       animation_.Hide();
+       break;
+     case TabStyle::HideHoverStyle::kImmediate:
+diff --git a/chrome/browser/ui/views/tabs/tab/tab_close_button.cc b/chrome/browser/ui/views/tabs/tab/tab_close_button.cc
+index 6517556..129b8c7 100644
+--- a/chrome/browser/ui/views/tabs/tab/tab_close_button.cc
++++ b/chrome/browser/ui/views/tabs/tab/tab_close_button.cc
+@@ -21,6 +21,7 @@
+ #include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/gfx/image/image_skia_operations.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/controls/focus_ring.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+@@ -80,6 +81,7 @@ TabCloseButton::TabCloseButton(PressedCallback pressed_callback,
+ 
+   image_container_view()->DestroyLayer();
+   label()->SetHandlesTooltips(false);
++  views::helium_motion::EnableButton(this, image_container_view());
+ 
+   // The ink drop highlight path is the same as the focus ring highlight path,
+   // but needs to be explicitly mirrored for RTL.
+diff --git a/chrome/browser/ui/views/tabs/tab_container.cc b/chrome/browser/ui/views/tabs/tab_container.cc
+index 77a9f49..54a8201 100644
+--- a/chrome/browser/ui/views/tabs/tab_container.cc
++++ b/chrome/browser/ui/views/tabs/tab_container.cc
+@@ -35,6 +35,7 @@
+ #include "ui/gfx/image/image_skia.h"
+ #include "ui/gfx/image/image_skia_operations.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/mouse_watcher_view_host.h"
+ #include "ui/views/rect_based_targeting_utils.h"
+ #include "ui/views/view_utils.h"
+@@ -1171,8 +1172,15 @@ void TabContainer::AnimateViewTo(
+     View* view,
+     const gfx::Rect& target,
+     std::unique_ptr<gfx::AnimationDelegate> delegate) {
++  const auto motion = views::helium_motion::GetLevel();
++  if (motion != views::helium_motion::Level::kOff) {
++    bounds_animator_.set_tween_type(gfx::Tween::FAST_OUT_SLOW_IN_3);
++  }
++  const auto duration = motion == views::helium_motion::Level::kBalanced
++                            ? base::Milliseconds(165)
++                            : base::Milliseconds(200);
+   bounds_animator_.SetAnimationDuration(
+-      gfx::Animation::RichAnimationDuration(base::Milliseconds(200)));
++      gfx::Animation::RichAnimationDuration(duration));
+   bounds_animator_.AnimateViewTo(view, target, std::move(delegate));
+ }
+ 
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_button.cc b/chrome/browser/ui/views/toolbar/toolbar_button.cc
+index f231db5..69d3cba 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_button.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_button.cc
+@@ -46,6 +46,7 @@
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/paint_vector_icon.h"
+ #include "ui/gfx/text_utils.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/animation/ink_drop_highlight.h"
+ #include "ui/views/animation/ink_drop_mask.h"
+@@ -134,6 +135,7 @@ ToolbarButton::ToolbarButton(PressedCallback callback,
+ 
+   SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
+   views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
++  views::helium_motion::EnableButton(this, image_container_view());
+ }
+ 
+ ToolbarButton::~ToolbarButton() = default;
+diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
+index 66127df..90dc938 100644
+--- a/ui/views/BUILD.gn
++++ b/ui/views/BUILD.gn
+@@ -134,6 +134,7 @@ component("views") {
+     "animation/bubble_slide_animator.h",
+     "animation/compositor_animation_runner.h",
+     "animation/flood_fill_ink_drop_ripple.h",
++    "animation/helium_motion.h",
+     "animation/ink_drop.h",
+     "animation/ink_drop_animation_ended_reason.h",
+     "animation/ink_drop_event_handler.h",
+@@ -405,6 +406,7 @@ component("views") {
+     "animation/bubble_slide_animator.cc",
+     "animation/compositor_animation_runner.cc",
+     "animation/flood_fill_ink_drop_ripple.cc",
++    "animation/helium_motion.cc",
+     "animation/ink_drop.cc",
+     "animation/ink_drop_animation_ended_reason.cc",
+     "animation/ink_drop_event_handler.cc",
+diff --git a/ui/views/animation/helium_motion.cc b/ui/views/animation/helium_motion.cc
+new file mode 100644
+index 0000000..8949740
+--- /dev/null
++++ b/ui/views/animation/helium_motion.cc
+@@ -0,0 +1,202 @@
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/views/animation/helium_motion.h"
++
++#include <memory>
++
++#include "base/command_line.h"
++#include "base/memory/raw_ptr.h"
++#include "base/time/time.h"
++#include "build/build_config.h"
++#include "ui/base/class_property.h"
++#include "ui/compositor/layer.h"
++#include "ui/compositor/layer_animator.h"
++#include "ui/gfx/animation/animation.h"
++#include "ui/gfx/animation/slide_animation.h"
++#include "ui/gfx/animation/tween.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/transform.h"
++#include "ui/views/animation/animation_builder.h"
++#include "ui/views/animation/animation_delegate_views.h"
++#include "ui/views/animation/ink_drop.h"
++#include "ui/views/controls/button/button.h"
++#include "ui/views/view_tracker.h"
++
++namespace views::helium_motion {
++
++namespace {
++
++class ScaleAnimation : public AnimationDelegateViews {
++ public:
++  ScaleAnimation(View* view, View* icon, float max_compression)
++      : AnimationDelegateViews(view),
++        view_(view),
++        icon_(icon),
++        targets_icon_(icon != nullptr),
++        max_compression_(max_compression) {}
++
++  void UpdatePress(bool pressed, bool disabled) {
++    animation_.SetSlideDuration(base::Milliseconds(pressed ? 55 : 125));
++    animation_.SetTweenType(pressed ? gfx::Tween::EASE_OUT
++                                    : gfx::Tween::FAST_OUT_SLOW_IN_3);
++    if (pressed) {
++      animation_.Show();
++      return;
++    }
++    if (!disabled && animation_.GetCurrentValue() < 0.35) {
++      animation_.Reset(0.35);
++      UpdatePaint();
++    }
++    animation_.Hide();
++  }
++
++  void Pulse(bool expressive) {
++    animation_.SetSlideDuration(base::Milliseconds(expressive ? 135 : 105));
++    animation_.SetTweenType(gfx::Tween::FAST_OUT_SLOW_IN_3);
++    animation_.Reset(expressive ? 1.0 : 0.7);
++    animation_.Hide();
++    UpdatePaint();
++  }
++
++  void Reset() {
++    if (animation_.is_animating()) {
++      animation_.Reset();
++      UpdatePaint();
++    }
++  }
++
++  float progress() const { return animation_.GetCurrentValue(); }
++
++  float paint_scale() const {
++    return targets_icon_ ? 1.f : 1.f - max_compression_ * progress();
++  }
++
++ private:
++  void AnimationProgressed(const gfx::Animation*) override { UpdatePaint(); }
++
++  void UpdatePaint() {
++    if (!targets_icon_) {
++      view_->SchedulePaint();
++      return;
++    }
++    View* icon = icon_.view();
++    if (!icon) {
++      return;
++    }
++    const auto center = gfx::RectF(icon->GetLocalBounds()).CenterPoint();
++    const float scale = 1.f - max_compression_ * progress();
++    gfx::Transform transform;
++    transform.Translate(center.x(), center.y());
++    transform.Scale(scale, scale);
++    transform.Translate(-center.x(), -center.y());
++    icon->SetTransform(transform);
++  }
++
++  const raw_ptr<View> view_;
++  ViewTracker icon_;
++  const bool targets_icon_;
++  const float max_compression_;
++  gfx::SlideAnimation animation_{this};
++};
++
++}  // namespace
++
++}  // namespace views::helium_motion
++
++DEFINE_UI_CLASS_PROPERTY_TYPE(views::helium_motion::ScaleAnimation*)
++
++namespace views::helium_motion {
++
++namespace {
++
++DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(ScaleAnimation, kScaleAnimationKey)
++
++}  // namespace
++
++Level GetLevel() {
++#if BUILDFLAG(IS_LINUX)
++  if (gfx::Animation::ShouldRenderRichAnimation()) {
++    const auto level =
++        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++            "helium-motion-pack");
++    if (level == "off") {
++      return Level::kOff;
++    }
++    return level == "expressive" ? Level::kExpressive : Level::kBalanced;
++  }
++#endif
++  return Level::kOff;
++}
++
++void EnableButton(Button* button, View* icon_view) {
++  const auto level = GetLevel();
++  if (level == Level::kOff) {
++    return;
++  }
++  const bool expressive = level == Level::kExpressive;
++  button->SetProperty(kScaleAnimationKey,
++                      std::make_unique<ScaleAnimation>(
++                          button, icon_view, expressive ? 0.095f : 0.065f));
++  button->SetAnimationDuration(base::Milliseconds(expressive ? 120 : 95));
++  InkDrop::Get(button)->GetInkDrop()->SetHoverHighlightFadeDuration(
++      base::Milliseconds(expressive ? 105 : 75));
++}
++
++void UpdateButtonPress(Button* button, bool pressed, bool disabled) {
++  if (auto* animation = button->GetProperty(kScaleAnimationKey)) {
++    animation->UpdatePress(pressed, disabled);
++  }
++}
++
++float GetButtonPaintScale(const Button* button) {
++  const auto* animation = button->GetProperty(kScaleAnimationKey);
++  return animation ? animation->paint_scale() : 1.f;
++}
++
++void UpdateTabActivation(View* tab, bool active) {
++  auto* animation = tab->GetProperty(kScaleAnimationKey);
++  const auto level = GetLevel();
++  if (!active || !tab->GetWidget() || level == Level::kOff) {
++    if (animation) {
++      animation->Reset();
++    }
++    return;
++  }
++  if (!animation) {
++    animation =
++        tab->SetProperty(kScaleAnimationKey,
++                         std::make_unique<ScaleAnimation>(tab, nullptr, 0.f));
++  }
++  animation->Pulse(level == Level::kExpressive);
++}
++
++float GetTabActivation(const View* tab) {
++  const auto* animation = tab->GetProperty(kScaleAnimationKey);
++  return animation ? animation->progress() : 0.f;
++}
++
++void AnimatePopup(ui::Layer* layer) {
++  const auto level = GetLevel();
++  if (level == Level::kOff || !layer || !layer->GetCompositor() ||
++      layer->GetAnimator()->IsAnimatingProperty(
++          ui::LayerAnimationElement::OPACITY) ||
++      layer->GetAnimator()->IsAnimatingProperty(
++          ui::LayerAnimationElement::TRANSFORM) ||
++      layer->opacity() != 1.f || !layer->transform().IsIdentity()) {
++    return;
++  }
++
++  const bool expressive = level == Level::kExpressive;
++  gfx::Transform offset;
++  offset.Translate(0.f, expressive ? -3.f : -2.f);
++  layer->SetTransform(offset);
++  layer->SetOpacity(expressive ? 0.72f : 0.84f);
++  AnimationBuilder()
++      .Once()
++      .SetDuration(base::Milliseconds(expressive ? 145 : 110))
++      .SetTransform(layer, gfx::Transform(), gfx::Tween::FAST_OUT_SLOW_IN_3)
++      .SetOpacity(layer, 1.f, gfx::Tween::LINEAR_OUT_SLOW_IN);
++}
++
++}  // namespace views::helium_motion
+diff --git a/ui/views/animation/helium_motion.h b/ui/views/animation/helium_motion.h
+new file mode 100644
+index 0000000..aa619eb
+--- /dev/null
++++ b/ui/views/animation/helium_motion.h
+@@ -0,0 +1,35 @@
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_VIEWS_ANIMATION_HELIUM_MOTION_H_
++#define UI_VIEWS_ANIMATION_HELIUM_MOTION_H_
++
++#include "ui/views/views_export.h"
++
++namespace ui {
++class Layer;
++}
++
++namespace views {
++
++class Button;
++class View;
++
++namespace helium_motion {
++
++enum class Level { kOff, kBalanced, kExpressive };
++
++VIEWS_EXPORT Level GetLevel();
++VIEWS_EXPORT void AnimatePopup(ui::Layer* layer);
++
++VIEWS_EXPORT void EnableButton(Button* button, View* icon_view = nullptr);
++void UpdateButtonPress(Button* button, bool pressed, bool disabled);
++float GetButtonPaintScale(const Button* button);
++
++VIEWS_EXPORT void UpdateTabActivation(View* tab, bool active);
++VIEWS_EXPORT float GetTabActivation(const View* tab);
++
++}  // namespace helium_motion
++}  // namespace views
++
++#endif  // UI_VIEWS_ANIMATION_HELIUM_MOTION_H_
+diff --git a/ui/views/bubble/bubble_dialog_delegate_view.cc b/ui/views/bubble/bubble_dialog_delegate_view.cc
+index 53e9071..53c7f45 100644
+--- a/ui/views/bubble/bubble_dialog_delegate_view.cc
++++ b/ui/views/bubble/bubble_dialog_delegate_view.cc
+@@ -51,6 +51,7 @@
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+ #include "ui/gfx/geometry/vector2d_conversions.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/background.h"
+ #include "ui/views/bubble/bubble_frame_view.h"
+ #include "ui/views/bubble_histograms_variant.h"
+@@ -1341,6 +1342,9 @@ void BubbleDialogDelegate::OnBubbleWidgetVisibilityChanged(bool visible) {
+     if (GetWidget()->IsClosed()) {
+       return;
+     }
++    if (GetAnchorView()) {
++      helium_motion::AnimatePopup(GetWidget()->GetLayer());
++    }
+     if (bubble_created_time_.has_value()) {
+       GetWidget()
+           ->GetCompositor()
+diff --git a/ui/views/controls/button/button.cc b/ui/views/controls/button/button.cc
+index e7786ba..e678ea0 100644
+--- a/ui/views/controls/button/button.cc
++++ b/ui/views/controls/button/button.cc
+@@ -23,9 +23,12 @@
+ #include "ui/events/event_utils.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/gfx/animation/throb_animation.h"
++#include "ui/gfx/canvas.h"
+ #include "ui/gfx/color_palette.h"
++#include "ui/gfx/scoped_canvas.h"
+ #include "ui/native_theme/native_theme.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/animation/ink_drop_highlight.h"
+ #include "ui/views/animation/ink_drop_impl.h"
+@@ -249,6 +252,11 @@ void Button::SetState(ButtonState state) {
+       hover_animation_.Reset(1);
+     }
+   }
++  if (state == STATE_PRESSED || state_ == STATE_PRESSED) {
++    helium_motion::UpdateButtonPress(this, state == STATE_PRESSED,
++                                     state == STATE_DISABLED);
++  }
++
+   // The hover animation affects the highlight state, make sure the highlight
+   // state is correct if there are supposed to be anchor highlights.
+   if (anchor_count_ > 0) {
+@@ -609,7 +617,17 @@ void Button::OnDragDone() {
+ 
+ void Button::OnPaint(gfx::Canvas* canvas) {
+   View::OnPaint(canvas);
+-  PaintButtonContents(canvas);
++  const float scale = helium_motion::GetButtonPaintScale(this);
++  if (scale != 1.f) {
++    gfx::ScopedCanvas scoped_canvas(canvas);
++    const auto center = GetLocalBounds().CenterPoint();
++    canvas->Translate(center.OffsetFromOrigin());
++    canvas->Scale(scale, scale);
++    canvas->Translate(-center.OffsetFromOrigin());
++    PaintButtonContents(canvas);
++  } else {
++    PaintButtonContents(canvas);
++  }
+   Painter::PaintFocusPainter(this, canvas, focus_painter_.get());
+ }
+ 
+diff --git a/ui/views/controls/menu/menu_host.cc b/ui/views/controls/menu/menu_host.cc
+index 293baca..0b9d167 100644
+--- a/ui/views/controls/menu/menu_host.cc
++++ b/ui/views/controls/menu/menu_host.cc
+@@ -24,6 +24,7 @@
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/native_theme/native_theme.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+ #include "ui/views/controls/menu/menu_host_root_view.h"
+ #include "ui/views/controls/menu/menu_item_view.h"
+@@ -215,6 +216,9 @@ void MenuHost::ShowMenuHost(bool do_capture) {
+         std::make_unique<aura::Window::ScopedDeleteBlocker>(GetNativeWindow());
+   }
+ #endif
++  if (!IsVisible()) {
++    helium_motion::AnimatePopup(GetLayer());
++  }
+   ShowInactive();
+ 
+   // ShowInactive() can trigger events that cause the menu to be destroyed
+diff --git a/ui/views/window/frame_caption_button.cc b/ui/views/window/frame_caption_button.cc
+index b5a42bc..01e6644 100644
+--- a/ui/views/window/frame_caption_button.cc
++++ b/ui/views/window/frame_caption_button.cc
+@@ -22,6 +22,7 @@
+ #include "ui/gfx/geometry/rrect_f.h"
+ #include "ui/gfx/paint_vector_icon.h"
+ #include "ui/views/animation/flood_fill_ink_drop_ripple.h"
++#include "ui/views/animation/helium_motion.h"
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/animation/ink_drop_highlight.h"
+ #include "ui/views/animation/ink_drop_impl.h"
+@@ -102,6 +103,8 @@ FrameCaptionButton::FrameCaptionButton(PressedCallback callback,
+   views::HighlightPathGenerator::Install(
+       this, std::make_unique<HighlightPathGenerator>(this));
+ 
++  helium_motion::EnableButton(this);
++
+   // Do not flip the gfx::Canvas passed to the OnPaint() method. The snap left
+   // and snap right button icons should not be flipped. The other icons are
+   // horizontally symmetrical.
